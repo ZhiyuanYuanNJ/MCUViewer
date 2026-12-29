@@ -1,0 +1,291 @@
+#include "GuiLanguage.hpp"
+#ifndef _GUI_VARIABLESEDIT_HPP
+#define _GUI_VARIABLESEDIT_HPP
+
+#include <algorithm>
+
+#include "GuiHelper.hpp"
+#include "Popup.hpp"
+#include "Variable.hpp"
+#include "VariableHandler.hpp"
+#include "imgui.h"
+
+class VariableEditWindow
+{
+   public:
+	VariableEditWindow(VariableHandler* variableHandler) : variableHandler(variableHandler)
+	{
+		selectVariableWindow = std::make_unique<SelectVariableWindow>(variableHandler, &selection, 1);
+		selectVariableWindowBase = std::make_unique<SelectVariableWindow>(variableHandler, &selectionBase, 2);
+	}
+
+	void draw()
+	{
+		if (showVariableEditWindow)
+			ImGui::OpenPopup(GuiLanguage::text("Variable Edit###Variable Edit", "编辑变量###Variable Edit"));
+
+		ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+		ImGui::SetNextWindowSize(ImVec2(800 * GuiHelper::contentScale, 500 * GuiHelper::contentScale));
+		if (ImGui::BeginPopupModal(GuiLanguage::text("Variable Edit###Variable Edit", "编辑变量###Variable Edit"), &showVariableEditWindow, 0))
+		{
+			drawVariableEditSettings();
+
+			const float buttonHeight = 25.0f * GuiHelper::contentScale;
+			ImGui::SetCursorPos(ImVec2(0, ImGui::GetWindowSize().y - buttonHeight / 2.0f - ImGui::GetFrameHeightWithSpacing()));
+
+			if (ImGui::Button(GuiLanguage::text("Done", "完成"), ImVec2(-1, buttonHeight)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+			{
+				showVariableEditWindow = false;
+				selection.clear();
+				selectionBase.clear();
+				ImGui::CloseCurrentPopup();
+			}
+
+			popup.handle();
+			selectVariableWindow->draw();
+			selectVariableWindowBase->draw();
+			ImGui::EndPopup();
+		}
+	}
+
+	void setVariableToEdit(std::shared_ptr<Variable> variable)
+	{
+		editedVariable = variable;
+	}
+
+	void setShowVariableEditWindowState(bool state)
+	{
+		if (showVariableEditWindow != state)
+			stateChanged = true;
+		showVariableEditWindow = state;
+	}
+
+	void drawVariableEditSettings()
+	{
+		if (editedVariable == nullptr)
+			return;
+
+		std::string name = editedVariable->getName();
+		std::string address = std::string("0x") + std::string(GuiHelper::intToHexString(editedVariable->getAddress()));
+		std::string size = std::to_string(editedVariable->getSize());
+		std::string shift = std::to_string(editedVariable->getShift());
+		std::string mask = std::string("0x") + std::string(GuiHelper::intToHexString(editedVariable->getMask()));
+		bool shouldUpdateFromElf = editedVariable->getShouldUpdateFromElf();
+		bool selectNameManually = editedVariable->getIsTrackedNameDifferent();
+
+		ImGui::Dummy(ImVec2(-1, 5));
+		GuiHelper::drawCenteredText(GuiLanguage::text("General", "常规"));
+		ImGui::Separator();
+
+		if (stateChanged)
+		{
+			ImGui::SetKeyboardFocusHere(0);
+			stateChanged = false;
+		}
+		/* NAME */
+		GuiHelper::drawFieldLabel(GuiLanguage::text("name:", "名称："), alignment);
+		ImGui::InputText("##name", &name, ImGuiInputTextFlags_None, NULL, NULL);
+		if (ImGui::IsItemDeactivatedAfterEdit())
+		{
+			if (!variableHandler->contains(name))
+			{
+				variableHandler->renameVariable(editedVariable->getName(), name);
+			}
+			else
+				popup.show(GuiLanguage::text("Error!", "错误！"), GuiLanguage::text("Variable already exists!", "变量已存在！"), 1.5f);
+		}
+
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Name has to be unique - it can be different from tracked variable name if you specify it manually below.", "名称必须唯一；若在下方手动指定跟踪变量，名称可以不同。"));
+
+		/* TRACKED NAME */
+		ImGui::BeginDisabled(!shouldUpdateFromElf);
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("specify tracked name:", "指定跟踪名称："), alignment);
+		if (ImGui::Checkbox("##selectNameManually", &selectNameManually))
+			editedVariable->setIsTrackedNameDifferent(selectNameManually);
+
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Check if you'd like to specify a different variable name that will be sampled.", "勾选后可指定另一个要采样的变量名称。"));
+
+		ImGui::EndDisabled();
+
+		ImGui::BeginDisabled(!selectNameManually);
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("tracked variable:", "跟踪变量："), alignment);
+
+		std::string trackedVarName = selection.empty() ? editedVariable->getTrackedName() : *selection.begin();
+
+		if (ImGui::InputText("##trackedVarName", &trackedVarName, ImGuiInputTextFlags_None, NULL, NULL) || editedVariable->getTrackedName() != trackedVarName)
+		{
+			if (variableHandler->contains(trackedVarName))
+			{
+				editedVariable->setTrackedName(trackedVarName);
+				editedVariable->setAddress(variableHandler->getVariable(trackedVarName)->getAddress());
+				editedVariable->setType(variableHandler->getVariable(trackedVarName)->getType());
+				selection.clear();
+			}
+		}
+
+		if (ImGui::IsItemDeactivatedAfterEdit())
+		{
+			if (!variableHandler->contains(trackedVarName))
+				popup.show(GuiLanguage::text("Error!", "错误！"), GuiLanguage::text("Tracked variable doesn't exist!", "跟踪变量不存在！"), 1.5f);
+		}
+
+		ImGui::SameLine();
+		if (ImGui::Button(GuiLanguage::text("select...", "选择…"), ImVec2(65 * GuiHelper::contentScale, 19 * GuiHelper::contentScale)))
+			selectVariableWindow->setShowState(true);
+
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Select or type an imported variable name from the *.elf file.", "选择或输入从 *.elf 文件导入的变量名称。"));
+
+		ImGui::EndDisabled();
+
+		/* SHOULD UPDATE FROM ELF */
+		GuiHelper::drawFieldLabel(GuiLanguage::text("update from *.elf:", "从 *.elf 更新："), alignment);
+		if (ImGui::Checkbox("##shouldUpdateFromElf", &shouldUpdateFromElf))
+		{
+			editedVariable->setShouldUpdateFromElf(shouldUpdateFromElf);
+			editedVariable->setIsTrackedNameDifferent(false);
+		}
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Check if the variable address and size should be automatically updated from *.elf file.", "勾选后从 *.elf 文件自动更新变量地址和大小。"));
+
+		/* ADDRESS */
+		ImGui::BeginDisabled(shouldUpdateFromElf);
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("address:", "地址："), alignment);
+		if (ImGui::InputText("##address", &address, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase, NULL, NULL))
+		{
+			uint32_t addressDec = GuiHelper::hexStringToDecimal(address);
+			editedVariable->setAddress(addressDec);
+		}
+		/* BASE TYPE*/
+		GuiHelper::drawFieldLabel(GuiLanguage::text("base type:", "基本类型："), alignment);
+		int32_t type = static_cast<int32_t>(editedVariable->getType());
+
+		if (ImGui::Combo("##varType", &type, Variable::types, IM_ARRAYSIZE(Variable::types)))
+		{
+			editedVariable->setType(static_cast<Variable::Type>(type));
+		}
+
+		ImGui::EndDisabled();
+
+		/* POSTPROCESSING */
+		ImGui::Dummy(ImVec2(-1, 5));
+		GuiHelper::drawCenteredText(GuiLanguage::text("Postprocessing", "后处理"));
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Applies transformation [(value >> shift) & mask] after sampling and before interpretation.", "在采样后、解释前应用变换 [(value >> shift) & mask]。"));
+		ImGui::Separator();
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("shift right:", "右移："), alignment);
+		if (ImGui::InputText("##shift", &shift, ImGuiInputTextFlags_CharsDecimal, NULL, NULL))
+		{
+			uint32_t shiftDec = GuiHelper::convertStringToNumber<uint32_t>(shift);
+			shiftDec = std::clamp<uint32_t>(shiftDec, 0, (editedVariable->getSize() * 8) - 1);
+			editedVariable->setShift(shiftDec);
+		}
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("mask:", "掩码："), alignment);
+		if (ImGui::InputText("##mask", &mask, ImGuiInputTextFlags_None, NULL, NULL))
+		{
+			uint32_t maskDec = GuiHelper::hexStringToDecimal(mask);
+			editedVariable->setMask(maskDec);
+		}
+
+		/* INTERPRETATION */
+		ImGui::Dummy(ImVec2(-1, 5));
+		GuiHelper::drawCenteredText(GuiLanguage::text("Interpretation", "解释方式"));
+		ImGui::SameLine();
+		ImGui::HelpMarker(GuiLanguage::text("Interpret integer numbers as fixed point variables.", "将整数解释为定点变量。"));
+		ImGui::Separator();
+
+		GuiHelper::drawFieldLabel(GuiLanguage::text("type:", "类型："), alignment);
+		int32_t highLeveltype = static_cast<int32_t>(editedVariable->getHighLevelType());
+
+		if (ImGui::Combo("##varHighLevelType", &highLeveltype, Variable::highLevelTypes, IM_ARRAYSIZE(Variable::highLevelTypes)))
+		{
+			editedVariable->setHighLevelType(static_cast<Variable::HighLevelType>(highLeveltype));
+		}
+
+		if (editedVariable->isFractional())
+		{
+			Variable::Fractional fractional = editedVariable->getFractional();
+
+			std::string fractionalBits = std::to_string(fractional.fractionalBits);
+			bool shouldUpdate = false;
+
+			GuiHelper::drawFieldLabel(GuiLanguage::text("fractional bits:", "小数位数："), alignment);
+			if (ImGui::InputText("##fractional", &fractionalBits, ImGuiInputTextFlags_CharsDecimal, NULL, NULL))
+				shouldUpdate = true;
+
+			/* BASE */
+
+			std::string base = "";
+
+			if (!selectionBase.empty())
+				base = *selectionBase.begin();
+			else if (fractional.baseVariable != nullptr)
+				base = fractional.baseVariable->getName();
+			else
+				base = std::to_string(fractional.base);
+
+			GuiHelper::drawFieldLabel(GuiLanguage::text("base:", "基数："), alignment);
+
+			if (ImGui::InputText("##base", &base, ImGuiInputTextFlags_None, NULL, NULL))
+				shouldUpdate = true;
+
+			if (fractional.baseVariable != nullptr && base != fractional.baseVariable->getName())
+				shouldUpdate = true;
+
+			ImGui::SameLine();
+			ImGui::PushID("fractional");
+			if (ImGui::Button(GuiLanguage::text("select...", "选择…"), ImVec2(65 * GuiHelper::contentScale, 19 * GuiHelper::contentScale)))
+				selectVariableWindowBase->setShowState(true);
+			ImGui::PopID();
+			ImGui::SameLine();
+			ImGui::HelpMarker(GuiLanguage::text("Either type a new base (multiplier), or select a variable defined as base from the list of imported variables.", "输入新的基数（乘数），或从导入变量列表中选择用作基数的变量。"));
+
+			if (shouldUpdate)
+			{
+				fractional.fractionalBits = std::clamp<uint32_t>(GuiHelper::convertStringToNumber<uint32_t>(fractionalBits), 0, (editedVariable->getSize() * 8) - 1);
+
+				if (variableHandler->contains(base))
+					fractional.baseVariable = variableHandler->getVariable(base).get();
+				else
+				{
+					fractional.base = GuiHelper::convertStringToNumber<double>(base);
+					fractional.baseVariable = nullptr;
+				}
+				selectionBase.clear();
+				// TODO check if not zero or negative and set to 1 in such cases and show a popup
+				editedVariable->setFractional(fractional);
+			}
+		}
+	}
+
+   private:
+	/**
+	 * @brief Text alignemnt in front of the input fields
+	 *
+	 */
+	static constexpr size_t alignment = 22;
+
+	bool showVariableEditWindow = false;
+	bool stateChanged = false;
+
+	std::shared_ptr<Variable> editedVariable = nullptr;
+
+	VariableHandler* variableHandler;
+
+	Popup popup;
+
+	std::set<std::string> selection{};
+	std::unique_ptr<SelectVariableWindow> selectVariableWindow;
+
+	std::set<std::string> selectionBase{};
+	std::unique_ptr<SelectVariableWindow> selectVariableWindowBase;
+};
+
+#endif
